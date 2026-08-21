@@ -41,6 +41,21 @@ function makeSession(proc: FakePiRpcProcess, conn: FakeAgentSideConnection): PiA
   })
 }
 
+test('PiAcpSession: usage_update carries cumulative cost when pi reports it', async () => {
+  const conn = new FakeAgentSideConnection()
+  const proc = new FakePiRpcProcess()
+  proc.sessionStats = { contextUsage: { tokens: 53_000, contextWindow: 200_000 }, cost: 0.045 }
+
+  await makeSession(proc, conn).publishContextUsage()
+
+  assert.deepEqual(conn.updates, [
+    {
+      sessionId: 's1',
+      update: { sessionUpdate: 'usage_update', used: 53_000, size: 200_000, cost: { amount: 0.045, currency: 'USD' } }
+    }
+  ])
+})
+
 test('PiAcpSession: context usage request specifies the auxiliary timeout', async () => {
   const conn = new FakeAgentSideConnection()
   const proc = new FakePiRpcProcess()

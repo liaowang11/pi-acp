@@ -41,6 +41,7 @@ import {
   isBashTool
 } from './translate/bash.js'
 import { promptToPiMessage, promptToSessionTitle } from './translate/prompt.js'
+import { toPromptUsage } from './usage.js'
 import { loadSlashCommands, parseCommandArgs, toAvailableCommands } from './slash-commands.js'
 import { getAgentDir, getEnableSkillCommands, getQuietStartup } from './pi-settings.js'
 import { toAvailableCommandsFromPiGetCommands } from './pi-commands.js'
@@ -115,6 +116,7 @@ function mergeCommands(a: AvailableCommand[], b: AvailableCommand[]): AvailableC
 
   return out
 }
+
 import { fileURLToPath } from 'node:url'
 
 const pkg = readNearestPackageJson(import.meta.url)
@@ -891,7 +893,14 @@ export class PiAcpAgent implements ACPAgent {
     const stopReason: StopReason =
       result === 'error' ? (session.wasCancelRequested() ? 'cancelled' : 'end_turn') : result
 
-    return { stopReason }
+    const response: PromptResponse = { stopReason }
+    try {
+      const usage = toPromptUsage(await session.proc.getSessionStats())
+      if (usage) response.usage = usage
+    } catch {
+      // Usage is best-effort.
+    }
+    return response
   }
 
   async cancel(params: CancelNotification): Promise<void> {
