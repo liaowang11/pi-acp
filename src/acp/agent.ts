@@ -17,8 +17,6 @@ import {
   type SessionInfo,
   type SetSessionConfigOptionRequest,
   type SetSessionConfigOptionResponse,
-  type SetSessionModeRequest,
-  type SetSessionModeResponse,
   type StopReason,
   type DeleteSessionRequest,
   type DeleteSessionResponse,
@@ -446,7 +444,7 @@ export class PiAcpAgent implements ACPAgent {
       this.cleanupFailedNewSession(session.sessionId, state)
       throw maybeAuthRequiredError(err) ?? RequestError.internalError({}, String((err as Error)?.message ?? err))
     }
-    const { configOptions, models, modes } = configuration
+    const { configOptions, models } = configuration
 
     const quietStartup = getQuietStartup(opts.cwd)
     const updateNotice = buildUpdateNotice()
@@ -477,7 +475,6 @@ export class PiAcpAgent implements ACPAgent {
       sessionId: session.sessionId,
       configOptions,
       models,
-      modes,
       _meta: {
         piAcp: {
           startupInfo: preludeText || null
@@ -1091,7 +1088,7 @@ export class PiAcpAgent implements ACPAgent {
       this.sessions.close(session.sessionId)
       throw err
     }
-    const { configOptions, models, modes } = configuration
+    const { configOptions, models } = configuration
     const fileCommands = loadSlashCommands(params.cwd)
 
     // Policy: within a single ACP connection (one Zed window), keep only one live pi subprocess.
@@ -1205,7 +1202,6 @@ export class PiAcpAgent implements ACPAgent {
     const response = {
       configOptions,
       models,
-      modes,
       _meta: {
         piAcp: {
           startupInfo: null
@@ -1283,21 +1279,6 @@ export class PiAcpAgent implements ACPAgent {
     await session.publishContextUsage()
   }
 
-  async setSessionMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {
-    const session = await this.restoreSession(params.sessionId)
-
-    const mode = params.modeId
-    if (typeof mode !== 'string' || mode.length === 0) {
-      throw RequestError.invalidParams('Expected nonempty string modeId')
-    }
-
-    await session.proc.setThinkingLevel(mode)
-
-    await emitConfigOptionsUpdate(this.conn, session.sessionId, session.proc)
-
-    return {}
-  }
-
   async setSessionConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
     const session = await this.restoreSession(params.sessionId)
     const configId = String(params.configId)
@@ -1327,16 +1308,16 @@ export class PiAcpAgent implements ACPAgent {
   }
 }
 
-async function getThinkingState(
+async function getThoughtLevelState(
   proc: PiRpcProcess,
   pre?: { state?: any | null }
 ): Promise<{
-  availableModes: Array<{
-    id: string
+  currentValue: string
+  options: Array<{
+    value: string
     name: string
     description?: string | null
   }>
-  currentModeId: string
 }> {
   const state = pre?.state ?? (await proc.getState())
   const available = await proc.getAvailableThinkingLevels()
@@ -1347,9 +1328,9 @@ async function getThinkingState(
   }
 
   return {
-    currentModeId: current,
-    availableModes: available.map(id => ({
-      id,
+    currentValue: current,
+    options: available.map(id => ({
+      value: id,
       name: `Thinking: ${id}`,
       description: null
     }))
@@ -1365,22 +1346,16 @@ async function getSessionConfiguration(
     availableModels: AdvertisedModel[]
     currentModelId: string
   } | null
-  modes: {
-    availableModes: Array<{
-      id: string
-      name: string
-      description?: string | null
-    }>
-    currentModeId: string
-  }
 }> {
   const state = pre?.state ?? (await proc.getState())
-  const [models, modes] = await Promise.all([getModelState(proc, { ...pre, state }), getThinkingState(proc, { state })])
+  const [models, thoughtLevel] = await Promise.all([
+    getModelState(proc, { ...pre, state }),
+    getThoughtLevelState(proc, { state })
+  ])
 
   return {
-    configOptions: buildConfigOptions({ models, modes }),
-    models,
-    modes
+    configOptions: buildConfigOptions({ models, thoughtLevel }),
+    models
   }
 }
 
@@ -1389,13 +1364,13 @@ function buildConfigOptions(state: {
     availableModels: AdvertisedModel[]
     currentModelId: string
   } | null
-  modes: {
-    availableModes: Array<{
-      id: string
+  thoughtLevel: {
+    options: Array<{
+      value: string
       name: string
       description?: string | null
     }>
-    currentModeId: string
+    currentValue: string
   }
 }): SessionConfigOption[] {
   const configOptions: SessionConfigOption[] = [
@@ -1405,11 +1380,11 @@ function buildConfigOptions(state: {
       category: 'thought_level',
       name: 'Thinking',
       description: 'Set the reasoning effort for this session',
-      currentValue: state.modes.currentModeId,
-      options: state.modes.availableModes.map(mode => ({
-        value: mode.id,
-        name: mode.name,
-        description: mode.description ?? null
+      currentValue: state.thoughtLevel.currentValue,
+      options: state.thoughtLevel.options.map(option => ({
+        value: option.value,
+        name: option.name,
+        description: option.description ?? null
       }))
     }
   ]
@@ -1505,12 +1480,8 @@ async function emitConfigOptionsUpdate(
   sessionId: string,
   proc: PiRpcProcess
 ): Promise<SessionConfigOption[]> {
-  const { configOptions, modes } = await getSessionConfiguration(proc)
+  const { configOptions } = await getSessionConfiguration(proc)
 
-  await conn.sessionUpdate({
-    sessionId,
-    update: { sessionUpdate: 'current_mode_update', currentModeId: modes.currentModeId }
-  })
   await conn.sessionUpdate({
     sessionId,
     update: {
