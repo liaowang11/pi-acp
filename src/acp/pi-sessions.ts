@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync, statSync, openSync, readSync, closeSync, existsSync } from 'node:fs'
+import type { Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve, isAbsolute } from 'node:path'
 import { promptToSessionTitle } from './translate/prompt.js'
@@ -13,6 +14,11 @@ export type PiSessionListItem = {
 
 const DEFAULT_TAIL_BYTES = 256 * 1024
 const DEFAULT_HEAD_BYTES = 64 * 1024
+// First user messages are usually a few hundred bytes, but skill injections can make
+// them a single multi-hundred-KB line. Cap the fallback read instead of pulling whole
+// sessions into memory.
+const FALLBACK_MAX_BYTES = 512 * 1024
+const FALLBACK_MAX_LINES = 2000
 
 function getPiAgentDir(): string {
   // pi supports overriding config dir via PI_CODING_AGENT_DIR.
@@ -59,36 +65,55 @@ function walkJsonlFiles(dir: string, out: string[]) {
   }
 }
 
-function readFirstLine(path: string): string | null {
-  // Avoid reading the whole file.
-  const fd = openSync(path, 'r')
+// readSync may return fewer bytes than requested; fill the buffer so that a short read
+// cannot silently truncate a header line or a tail window.
+function readFully(fd: number, buf: Buffer, position: number): number {
+  let total = 0
+  while (total < buf.length) {
+    const n = readSync(fd, buf, total, buf.length - total, position + total)
+    if (n <= 0) break
+    total += n
+  }
+  return total
+}
+
+function readHead(path: string, maxBytes: number): { text: string; truncated: boolean } | null {
+  let fd: number | null = null
   try {
-    const buf = Buffer.alloc(DEFAULT_HEAD_BYTES)
-    const n = readSync(fd, buf, 0, buf.length, 0)
+    fd = openSync(path, 'r')
+    const buf = Buffer.alloc(maxBytes)
+    const n = readFully(fd, buf, 0)
     if (n <= 0) return null
-    const s = buf.subarray(0, n).toString('utf-8')
-    const idx = s.indexOf('\n')
-    return idx === -1 ? s.trim() : s.slice(0, idx).trim()
+    return { text: buf.subarray(0, n).toString('utf-8'), truncated: n === maxBytes }
   } catch {
     return null
   } finally {
-    try {
-      closeSync(fd)
-    } catch {
-      // ignore
+    if (fd !== null) {
+      try {
+        closeSync(fd)
+      } catch {
+        // ignore
+      }
     }
   }
 }
 
-function readTail(path: string, tailBytes = DEFAULT_TAIL_BYTES): string {
-  const st = statSync(path)
-  const start = Math.max(0, st.size - tailBytes)
-  const len = st.size - start
+function readFirstLine(path: string): string | null {
+  // Avoid reading the whole file.
+  const head = readHead(path, DEFAULT_HEAD_BYTES)
+  if (head === null) return null
+  const idx = head.text.indexOf('\n')
+  return (idx === -1 ? head.text : head.text.slice(0, idx)).trim()
+}
+
+function readTail(path: string, size: number, tailBytes = DEFAULT_TAIL_BYTES): string {
+  const start = Math.max(0, size - tailBytes)
+  const len = size - start
 
   const fd = openSync(path, 'r')
   try {
     const buf = Buffer.alloc(len)
-    const n = readSync(fd, buf, 0, buf.length, start)
+    const n = readFully(fd, buf, start)
     return buf.subarray(0, n).toString('utf-8')
   } finally {
     try {
@@ -228,51 +253,73 @@ function pickUpdatedAtFromTail(tail: string): string | null {
   return null
 }
 
-function pickFallbackTitleFromHead(path: string): string | null {
-  // Fallback to first user message.
-  try {
-    const raw = readFileSync(path, { encoding: 'utf8' })
-    const lines = raw.split(/\r?\n/)
-    for (const line0 of lines.slice(0, 2000)) {
-      const line = line0.trim()
-      if (!line) continue
-      try {
-        const obj = JSON.parse(line) as any
-        if (obj?.type === 'message' && obj?.message?.role === 'user') {
-          const content = obj?.message?.content
-          if (typeof content === 'string') {
-            const title = promptToSessionTitle([{ type: 'text', text: content }])
-            if (title) return title
-          }
-          if (Array.isArray(content)) {
-            const title = promptToSessionTitle(
-              content.filter(
-                (block: unknown): block is { type: 'text'; text: string } =>
-                  typeof block === 'object' &&
-                  block !== null &&
-                  'type' in block &&
-                  block.type === 'text' &&
-                  'text' in block &&
-                  typeof block.text === 'string'
-              )
-            )
-            if (title) return title
-          }
+function pickFirstUserMessageTitle(text: string): string | null {
+  const lines = text.split(/\r?\n/)
+  const limit = Math.min(lines.length, FALLBACK_MAX_LINES)
+
+  for (let i = 0; i < limit; i++) {
+    const line = lines[i].trim()
+    if (!line) continue
+    try {
+      const obj = JSON.parse(line) as any
+      if (obj?.type === 'message' && obj?.message?.role === 'user') {
+        const content = obj?.message?.content
+        if (typeof content === 'string') {
+          const title = promptToSessionTitle([{ type: 'text', text: content }])
+          if (title) return title
         }
-      } catch {
-        // ignore
+        if (Array.isArray(content)) {
+          const title = promptToSessionTitle(
+            content.filter(
+              (block: unknown): block is { type: 'text'; text: string } =>
+                typeof block === 'object' &&
+                block !== null &&
+                'type' in block &&
+                block.type === 'text' &&
+                'text' in block &&
+                typeof block.text === 'string'
+            )
+          )
+          if (title) return title
+        }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
   return null
 }
 
-export function readPiSessionTitle(path: string, tail?: string): string | null {
+function pickFallbackTitleFromHead(path: string): string | null {
+  // Fallback to the first user message inside a bounded head window.
+  const head = readHead(path, DEFAULT_HEAD_BYTES)
+  if (head === null) return null
+
+  const title = pickFirstUserMessageTitle(head.text)
+  if (title || !head.truncated) return title
+
+  // Retry once with a bigger window: the first user message may be one huge line that
+  // reaches past the head window (the largest seen in practice is ~300KB).
+  const wider = readHead(path, FALLBACK_MAX_BYTES)
+  return wider ? pickFirstUserMessageTitle(wider.text) : null
+}
+
+/**
+ * The session's display title: the latest session_info name (an empty name counts as a
+ * cleared name), else the first user message.
+ *
+ * `tail` and `size` let a caller that already read the tail window and stat'ed the file
+ * reuse them.
+ */
+export function readPiSessionTitle(path: string, tail?: string, size?: number): string | null {
   try {
-    const name = pickTitleFromTail(tail ?? readTail(path)) ?? scanSessionInfoNameFromFile(path)
+    const fileSize = size ?? statSync(path).size
+    let name = pickTitleFromTail(tail ?? readTail(path, fileSize))
+    // If the session was named early and grew large, the name may fall outside of the tail
+    // window. When the tail window already covered the whole file, a full scan cannot find
+    // anything new.
+    if (name === null && fileSize > DEFAULT_TAIL_BYTES) name = scanSessionInfoNameFromFile(path)
     return name || pickFallbackTitleFromHead(path)
   } catch {
     return null
@@ -287,6 +334,14 @@ export function listPiSessions(): PiSessionListItem[] {
   const items: PiSessionListItem[] = []
 
   for (const file of files) {
+    let st: Stats
+    try {
+      st = statSync(file)
+    } catch {
+      // File disappeared between the walk and now.
+      continue
+    }
+
     const first = readFirstLine(file)
     if (!first) continue
     const header = parseSessionHeader(first)
@@ -296,8 +351,8 @@ export function listPiSessions(): PiSessionListItem[] {
 
     let title: string | null = null
     try {
-      const tail = readTail(file)
-      title = readPiSessionTitle(file, tail)
+      const tail = readTail(file, st.size)
+      title = readPiSessionTitle(file, tail, st.size)
       updatedAt = pickUpdatedAtFromTail(tail)
     } catch {
       // ignore
@@ -305,11 +360,7 @@ export function listPiSessions(): PiSessionListItem[] {
 
     // Fallback for updatedAt when we couldn't parse timestamps from tail.
     if (!updatedAt) {
-      try {
-        updatedAt = statSync(file).mtime.toISOString()
-      } catch {
-        updatedAt = null
-      }
+      updatedAt = st.mtime.toISOString()
     }
 
     items.push({
