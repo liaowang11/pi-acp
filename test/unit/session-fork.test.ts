@@ -107,7 +107,7 @@ test('PiAcpAgent: forkSession spawns pi with --fork on the source file and regis
         return { models: [{ provider: 'test', id: 'alpha', name: 'Alpha' }] }
       },
       async getAvailableThinkingLevels() {
-        return { levels: ['off', 'low', 'medium', 'high'] }
+        return ['off', 'low', 'medium', 'high']
       },
       dispose() {}
     } as any
