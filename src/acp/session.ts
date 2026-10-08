@@ -503,7 +503,11 @@ export class PiAcpSession {
         }
         if (this.lastPublishedTitle) return
 
-        await this.proc.setSessionName(title)
+        // Publish the prompt-derived title to the client only; do not persist it with
+        // setSessionName. Persisting would make pi extensions that title unnamed sessions
+        // (e.g. pi-auto-session-titles) skip this session. Their session_info_changed
+        // replaces this provisional title, and a restored session falls back to the same
+        // first-prompt title (readPiSessionTitle).
         this.publishTitle(title)
       })
     } catch {

@@ -27,7 +27,10 @@ async function settlePrompt(proc: FakePiRpcProcess, prompt: Promise<string>): Pr
   return prompt
 }
 
-test('PiAcpSession: names a new session when its first prompt starts', async () => {
+// The prompt-derived title is only a provisional client title. It is never persisted with
+// setSessionName, so a pi extension that titles unnamed sessions (e.g. pi-auto-session-titles)
+// still sees an unnamed session and its title replaces the provisional one.
+test('PiAcpSession: publishes a provisional title when the first prompt starts, without persisting it', async () => {
   const conn = new FakeAgentSideConnection()
   const proc = new FakePiRpcProcess() as any
   const assignedNames: string[] = []
@@ -42,7 +45,7 @@ test('PiAcpSession: names a new session when its first prompt starts', async () 
   const prompt = session.prompt('hello', [], 'Fix thread titles')
   await new Promise(resolve => setImmediate(resolve))
 
-  assert.deepEqual(assignedNames, ['Fix thread titles'])
+  assert.deepEqual(assignedNames, [])
   const titleUpdates = conn.updates.filter(update => (update.update as any).title !== undefined)
   assert.equal(titleUpdates.length, 1)
   assert.equal((titleUpdates[0]!.update as any).title, 'Fix thread titles')
@@ -50,7 +53,9 @@ test('PiAcpSession: names a new session when its first prompt starts', async () 
 
   assert.equal(await settlePrompt(proc, prompt), 'end_turn')
   await settlePrompt(proc, session.prompt('second prompt', [], 'Second title'))
-  assert.deepEqual(assignedNames, ['Fix thread titles'])
+  assert.deepEqual(assignedNames, [])
+  const allTitles = conn.updates.flatMap(({ update }) => ('title' in update ? [update.title] : []))
+  assert.deepEqual(allTitles, ['Fix thread titles'])
 })
 
 test('PiAcpSession: preserves an existing session name', async () => {
@@ -86,7 +91,7 @@ test('PiAcpSession: does not overwrite a manual name assigned during the first p
   const reason = await settlePrompt(proc, prompt)
 
   assert.equal(reason, 'end_turn')
-  assert.deepEqual(assignedNames, ['Automatic title', 'Manual title'])
+  assert.deepEqual(assignedNames, ['Manual title'])
   const titleUpdates = conn.updates.filter(update => (update.update as any).title !== undefined)
   assert.equal((titleUpdates.at(-1)!.update as any).title, 'Manual title')
 })
@@ -94,9 +99,8 @@ test('PiAcpSession: does not overwrite a manual name assigned during the first p
 test('PiAcpSession: auto-title failures do not fail the prompt', async () => {
   const conn = new FakeAgentSideConnection()
   const proc = new FakePiRpcProcess() as any
-  proc.getState = async () => ({})
-  proc.setSessionName = async () => {
-    throw new Error('set_session_name failed')
+  proc.getState = async () => {
+    throw new Error('get_state failed')
   }
   const session = createSession(conn, proc)
 
@@ -105,6 +109,26 @@ test('PiAcpSession: auto-title failures do not fail the prompt', async () => {
   assert.equal(reason, 'end_turn')
   const titleUpdates = conn.updates.filter(update => (update.update as any).title !== undefined)
   assert.equal(titleUpdates.length, 0)
+})
+
+test("PiAcpSession: an extension's title replaces the provisional prompt title", async () => {
+  const conn = new FakeAgentSideConnection()
+  const proc = new FakePiRpcProcess() as any
+  const assignedNames: string[] = []
+  proc.getState = async () => ({})
+  proc.setSessionName = async (name: string) => {
+    assignedNames.push(name)
+  }
+  const session = createSession(conn, proc)
+
+  const prompt = session.prompt('hello', [], 'Automatic title')
+  await new Promise(resolve => setImmediate(resolve))
+  proc.emit({ type: 'session_info_changed', name: 'Generated title' })
+  assert.equal(await settlePrompt(proc, prompt), 'end_turn')
+
+  assert.deepEqual(assignedNames, [])
+  const titles = conn.updates.flatMap(({ update }) => ('title' in update ? [update.title] : []))
+  assert.deepEqual(titles, ['Automatic title', 'Generated title'])
 })
 
 test('PiAcpSession: forwards Pi session name changes to ACP', async () => {
