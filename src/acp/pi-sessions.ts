@@ -2,10 +2,11 @@ import { readdirSync, readFileSync, statSync, openSync, readSync, closeSync, exi
 import type { Stats } from 'node:fs'
 import { join, resolve, isAbsolute, relative } from 'node:path'
 
-import { getPiAcpSessionIndexPath, getPiAgentDir } from './paths.js'
+import { getPiAcpSessionIndexPath } from './paths.js'
 import { loadSessionIndex, saveSessionIndex } from './session-index.js'
 import type { SessionIndex, SessionIndexEntry } from './session-index.js'
 import { promptToSessionTitle } from './translate/prompt.js'
+import { expandHome, getAgentDir } from './pi-settings.js'
 
 export type PiSessionListItem = {
   sessionId: string
@@ -34,14 +35,15 @@ function readSessionDirFromSettings(agentDir: string): string | null {
     const sessionDir = (data as Record<string, unknown>).sessionDir
     if (typeof sessionDir !== 'string' || !sessionDir.trim()) return null
 
-    return isAbsolute(sessionDir) ? sessionDir : resolve(agentDir, sessionDir)
+    const dir = expandHome(sessionDir)
+    return isAbsolute(dir) ? dir : resolve(agentDir, dir)
   } catch {
     return null
   }
 }
 
 export function getPiSessionsDir(): string {
-  const agentDir = getPiAgentDir()
+  const agentDir = getAgentDir()
   return readSessionDirFromSettings(agentDir) ?? join(agentDir, 'sessions')
 }
 
@@ -323,6 +325,55 @@ export function readPiSessionTitle(path: string, tail?: string, size?: number): 
   }
 }
 
+type CachedSessionListItem = {
+  ino: number
+  mtimeMs: number
+  ctimeMs: number
+  size: number
+  item: PiSessionListItem | null
+}
+
+let listCache = new Map<string, CachedSessionListItem>()
+
+function isUnchanged(cached: CachedSessionListItem, st: Stats): boolean {
+  return (
+    cached.ino === st.ino && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs && cached.size === st.size
+  )
+}
+
+/** `undefined` when the header could not be read; `complete: false` when the tail or title could not. */
+function readSessionListItem(
+  file: string,
+  st: Stats,
+  previous: PiSessionListItem | null | undefined
+): { item: PiSessionListItem | null; complete: boolean } | undefined {
+  let header: { sessionId: string; cwd: string } | null
+  try {
+    const first = readFirstLine(file)
+    header = first ? parseSessionHeader(first) : null
+  } catch {
+    return undefined
+  }
+  if (!header) return { item: null, complete: true }
+
+  const item: PiSessionListItem = {
+    sessionId: header.sessionId,
+    cwd: header.cwd,
+    title: null,
+    updatedAt: st.mtime.toISOString(),
+    sessionFile: file
+  }
+  try {
+    const tail = readTail(file, st.size)
+    item.updatedAt = pickUpdatedAtFromTail(tail) ?? item.updatedAt
+    item.title = readPiSessionTitle(file, tail, st.size)
+    return { item, complete: true }
+  } catch {
+    // Still list the session, and read it again next time.
+    return { item: { ...item, title: previous?.title ?? null }, complete: false }
+  }
+}
+
 export type ListPiSessionsOptions = {
   /**
    * Session index cache file. Defaults to the per-agent-dir index; pass null to always
@@ -340,6 +391,7 @@ export function listPiSessions(options: ListPiSessionsOptions = {}): PiSessionLi
   const cached: SessionIndex = indexFile ? loadSessionIndex(indexFile, sessionsDir) : new Map()
   const nextIndex: SessionIndex = new Map()
 
+  const nextCache = new Map<string, CachedSessionListItem>()
   const items: PiSessionListItem[] = []
   let indexChanged = false
 
@@ -356,58 +408,60 @@ export function listPiSessions(options: ListPiSessionsOptions = {}): PiSessionLi
     const cachedEntry = cached.get(key)
     if (cachedEntry && cachedEntry.size === st.size && cachedEntry.mtimeMs === st.mtimeMs) {
       nextIndex.set(key, cachedEntry)
-      items.push({
+      const item: PiSessionListItem = {
         sessionId: cachedEntry.sessionId,
         cwd: cachedEntry.cwd,
         title: cachedEntry.title,
         updatedAt: cachedEntry.updatedAt,
         sessionFile: file
-      })
+      }
+      nextCache.set(file, { ino: st.ino, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, item })
+      items.push(item)
       continue
     }
 
-    const first = readFirstLine(file)
-    if (!first) continue
-    const header = parseSessionHeader(first)
-    if (!header) continue
-
-    let updatedAt: string | null = null
-
-    let title: string | null = null
-    try {
-      const tail = readTail(file, st.size)
-      title = readPiSessionTitle(file, tail, st.size)
-      updatedAt = pickUpdatedAtFromTail(tail)
-    } catch {
-      // ignore
+    const hit = listCache.get(file)
+    if (hit && isUnchanged(hit, st)) {
+      nextCache.set(file, hit)
+      if (hit.item) items.push(hit.item)
+      continue
     }
 
-    // Fallback for updatedAt when we couldn't parse timestamps from tail.
-    if (!updatedAt) {
-      updatedAt = st.mtime.toISOString()
+    const previous =
+      hit?.item ??
+      (cachedEntry
+        ? ({
+            sessionId: cachedEntry.sessionId,
+            cwd: cachedEntry.cwd,
+            title: cachedEntry.title,
+            updatedAt: cachedEntry.updatedAt,
+            sessionFile: file
+          } satisfies PiSessionListItem)
+        : undefined)
+
+    const read = readSessionListItem(file, st, previous)
+    if (!read) continue
+
+    if (read.complete && read.item) {
+      const entry: SessionIndexEntry = {
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        sessionId: read.item.sessionId,
+        cwd: read.item.cwd,
+        title: read.item.title,
+        updatedAt: read.item.updatedAt
+      }
+      nextIndex.set(key, entry)
+      indexChanged = true
+      nextCache.set(file, { ino: st.ino, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, item: read.item })
+    } else if (hit) {
+      // Keep the stale entry for its title; its key no longer matches, so the next call retries.
+      nextCache.set(file, hit)
     }
 
-    // The entry is keyed by the stat taken before reading, so a file that changes while
-    // it is read is re-read on the next listing instead of being cached as stable.
-    const entry: SessionIndexEntry = {
-      size: st.size,
-      mtimeMs: st.mtimeMs,
-      sessionId: header.sessionId,
-      cwd: header.cwd,
-      title,
-      updatedAt
-    }
-    nextIndex.set(key, entry)
-    indexChanged = true
-
-    items.push({
-      sessionId: header.sessionId,
-      cwd: header.cwd,
-      title,
-      updatedAt,
-      sessionFile: file
-    })
+    if (read.item) items.push(read.item)
   }
+  listCache = nextCache
 
   // A different entry count means files were added or removed.
   if (nextIndex.size !== cached.size) indexChanged = true

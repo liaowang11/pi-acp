@@ -19,7 +19,7 @@ test('PiAcpAgent: /steering is handled adapter-side', async () => {
   proc.getState = async () => ({ steeringMode: 'one-at-a-time' })
 
   const agent = new PiAcpAgent(asAgentConn(conn))
-  ;(agent as any).sessions = new FakeSessions({ sessionId: 's1', proc, fileCommands: [] }) as any
+  ;(agent as any).sessions = new FakeSessions({ sessionId: 's1', proc }) as any
 
   const res = await agent.prompt({
     sessionId: 's1',
@@ -45,7 +45,6 @@ test('PiAcpAgent: /name sets session display name adapter-side', async () => {
   ;(agent as any).sessions = new FakeSessions({
     sessionId: 's1',
     proc,
-    fileCommands: [],
     async setSessionName(name: string) {
       await proc.setSessionName(name)
       await conn.sessionUpdate({
@@ -70,72 +69,21 @@ test('PiAcpAgent: /name sets session display name adapter-side', async () => {
   assert.match((last as any).update.content.text, /Session name set: My Session/)
 })
 
-test('PiAcpAgent: extension commands run on the normal prompt path', async () => {
+test('PiAcpAgent: a slash command typed after spaces reaches pi as a command, as in pi', async () => {
   const conn = new FakeAgentSideConnection()
-  const proc = new FakePiRpcProcess() as any
-  proc.getCommands = async () => ({ commands: [{ name: 'goal', source: 'extension' }] })
-
-  let promptCall: { message: string; images: unknown[]; title: unknown } | null = null
+  const sent: string[] = []
   const session = {
     sessionId: 's1',
-    proc,
-    fileCommands: [],
-    prompt: async (message: string, images: unknown[], title: unknown) => {
-      promptCall = { message, images, title }
-      return 'end_turn'
-    },
-    wasCancelRequested: () => false
+    async prompt(message: string) {
+      sent.push(message)
+      return 'end_turn' as const
+    }
   }
-
   const agent = new PiAcpAgent(asAgentConn(conn))
-  ;(agent as any).sessions = new FakeSessions(session) as any
+  Object.defineProperty(agent, 'sessions', { value: new FakeSessions(session) })
 
-  // Extension commands such as /goal may queue a hidden follow-up agent turn. They must go through
-  // the normal completion path so the ACP turn stays open until pi is idle, not be force-completed
-  // at the prompt ack.
-  const res = await agent.prompt({
-    sessionId: 's1',
-    prompt: [{ type: 'text', text: '/goal build the thing' }]
-  } as any)
-
-  assert.equal(res.stopReason, 'end_turn')
-  assert.deepEqual(promptCall, {
-    message: '/goal build the thing',
-    images: [],
-    title: '/goal build the thing'
-  })
-})
-
-test('PiAcpAgent: prompt-template commands stay on the normal prompt path', async () => {
-  const conn = new FakeAgentSideConnection()
-  const proc = new FakePiRpcProcess() as any
-  proc.getCommands = async () => ({ commands: [{ name: 'review', source: 'prompt' }] })
-
-  let promptCall: { message: string; images: unknown[]; title: unknown } | null = null
-  const session = {
-    sessionId: 's1',
-    proc,
-    fileCommands: [],
-    isExtensionCommand: async () => false,
-    prompt: async (message: string, images: unknown[], title: unknown) => {
-      promptCall = { message, images, title }
-      return 'end_turn'
-    },
-    wasCancelRequested: () => false
+  for (const text of ['  /skill:foo do it', '  keep my spaces']) {
+    await agent.prompt({ sessionId: 's1', prompt: [{ type: 'text', text }] })
   }
-
-  const agent = new PiAcpAgent(asAgentConn(conn))
-  ;(agent as any).sessions = new FakeSessions(session) as any
-
-  const res = await agent.prompt({
-    sessionId: 's1',
-    prompt: [{ type: 'text', text: '/review src/acp/session.ts' }]
-  } as any)
-
-  assert.equal(res.stopReason, 'end_turn')
-  assert.deepEqual(promptCall, {
-    message: '/review src/acp/session.ts',
-    images: [],
-    title: '/review src/acp/session.ts'
-  })
+  assert.deepEqual(sent, ['/skill:foo do it', '  keep my spaces'])
 })
