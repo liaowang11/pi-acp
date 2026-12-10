@@ -25,8 +25,7 @@ import {
   type DeleteSessionRequest,
   type DeleteSessionResponse,
   type ForkSessionRequest,
-  type ForkSessionResponse,
-  type NewSessionResponse
+  type ForkSessionResponse
 } from '@agentclientprotocol/sdk'
 import { getAuthMethods } from './auth.js'
 import { SessionManager, toToolCallLocations, toToolKind, type PiAcpSession } from './session.js'
@@ -377,8 +376,8 @@ export class PiAcpAgent implements ACPAgent {
   /** Shared post-spawn setup for session/new and session/fork. */
   private async finishSessionStartup(session: PiAcpSession, cwd: string, enableSkillCommands: boolean) {
     // Return type is inferred (includes models/modes/_meta.piAcp) so callers and tests see
-    // the same shape as upstream's inline session/new response. Annotating NewSessionResponse
-    // would strip those fields under the SDK type.
+    // the same shape as upstream's inline session/new response. Annotating the SDK
+    // NewSessionResponse type would strip those fields.
     // Fetch state + models once (parallel) to reduce startup latency.
     let state: any = null
     let availableModels: any = null
