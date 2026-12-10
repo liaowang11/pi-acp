@@ -70,7 +70,9 @@ test('listPiSessions: picks a first user message that is one multi-hundred-KB li
 
 test('listPiSessions: stops at the fallback window instead of reading the whole session', () => {
   // ~700KB of filler pushes the first user message past the 512KB fallback window.
-  const filler = Array.from({ length: 350 }, (_, i) => assistantLine('y'.repeat(2000), `2026-01-01T01:${String(i % 60).padStart(2, '0')}:00.000Z`)).join('\n')
+  const filler = Array.from({ length: 350 }, (_, i) =>
+    assistantLine('y'.repeat(2000), `2026-01-01T01:${String(i % 60).padStart(2, '0')}:00.000Z`)
+  ).join('\n')
 
   const title = withSessionsDir(
     { 's.jsonl': [HEADER, filler, userLine('this message is outside the window')].join('\n') + '\n' },
@@ -85,7 +87,9 @@ test('listPiSessions: stops at the fallback window instead of reading the whole 
 })
 
 test('listPiSessions: still resolves a title for sessions with more than 2000 lines', () => {
-  const filler = Array.from({ length: 3000 }, (_, i) => assistantLine('z'.repeat(2000), `2026-01-01T02:${String(i % 60).padStart(2, '0')}:00.000Z`)).join('\n')
+  const filler = Array.from({ length: 3000 }, (_, i) =>
+    assistantLine('z'.repeat(2000), `2026-01-01T02:${String(i % 60).padStart(2, '0')}:00.000Z`)
+  ).join('\n')
   const body = [HEADER, userLine('title from the second line'), filler].join('\n') + '\n'
 
   const title = withSessionsDir({ 's.jsonl': body }, () => {

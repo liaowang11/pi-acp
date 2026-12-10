@@ -66,7 +66,9 @@ function readIndex(path: string): { version: number; sessionsDir: string; files:
 }
 
 test('listPiSessions: writes an index entry per session file', () => {
-  const { root, sessionsDir, indexPath, key } = setup({ 's.jsonl': [sessionFile('/project', 'sess-1'), userMessage('real title')] })
+  const { root, sessionsDir, indexPath, key } = setup({
+    's.jsonl': [sessionFile('/project', 'sess-1'), userMessage('real title')]
+  })
 
   withAgentDir(root, () => {
     assert.equal(listPiSessions()[0]?.title, 'real title')
@@ -81,7 +83,9 @@ test('listPiSessions: writes an index entry per session file', () => {
 })
 
 test('listPiSessions: serves unchanged files from the index instead of re-reading them', () => {
-  const { root, sessionsDir, indexPath, key } = setup({ 's.jsonl': [sessionFile('/project', 'sess-1'), userMessage('real title')] })
+  const { root, sessionsDir, indexPath, key } = setup({
+    's.jsonl': [sessionFile('/project', 'sess-1'), userMessage('real title')]
+  })
 
   withAgentDir(root, () => {
     listPiSessions()
@@ -138,7 +142,9 @@ test('listPiSessions: ignores an index written for a different sessions director
     JSON.stringify({
       version: SESSION_INDEX_VERSION,
       sessionsDir: '/somewhere/else',
-      files: { 's.jsonl': { size: 1, mtimeMs: 1, sessionId: 'stale', cwd: '/other', title: 'stale title', updatedAt: null } }
+      files: {
+        's.jsonl': { size: 1, mtimeMs: 1, sessionId: 'stale', cwd: '/other', title: 'stale title', updatedAt: null }
+      }
     }),
     'utf-8'
   )
@@ -211,7 +217,12 @@ test('listPiSessions: ignores malformed index entries', () => {
         version: SESSION_INDEX_VERSION,
         sessionsDir: join(root, 'sessions'),
         files: {
-          's.jsonl': { size: st.size, mtimeMs: st.mtimeMs, sessionId: 'sess-1', title: 'missing cwd and size types are wrong' },
+          's.jsonl': {
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            sessionId: 'sess-1',
+            title: 'missing cwd and size types are wrong'
+          },
           'gone.jsonl': { size: 1, mtimeMs: 1, sessionId: 'stale', cwd: '/other', title: 'stale', updatedAt: null }
         }
       }),

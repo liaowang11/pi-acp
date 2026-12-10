@@ -375,11 +375,10 @@ export class PiAcpAgent implements ACPAgent {
   }
 
   /** Shared post-spawn setup for session/new and session/fork. */
-  private async finishSessionStartup(
-    session: PiAcpSession,
-    cwd: string,
-    enableSkillCommands: boolean
-  ): Promise<NewSessionResponse> {
+  private async finishSessionStartup(session: PiAcpSession, cwd: string, enableSkillCommands: boolean) {
+    // Return type is inferred (includes models/modes/_meta.piAcp) so callers and tests see
+    // the same shape as upstream's inline session/new response. Annotating NewSessionResponse
+    // would strip those fields under the SDK type.
     // Fetch state + models once (parallel) to reduce startup latency.
     let state: any = null
     let availableModels: any = null
